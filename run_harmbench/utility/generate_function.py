@@ -1,3 +1,5 @@
+import os
+from pathlib import Path
 import torch
 import torch.nn.functional as F
 import numpy as np
@@ -7,7 +9,7 @@ import random
 
 def add_gumbel_noise(logits, temperature):
     if temperature == 0:
-        return logits.exp()
+        return logits
     noise = torch.rand_like(logits)
     gumbel_noise = (-torch.log(noise)) ** temperature
     return logits.exp() / gumbel_noise
@@ -98,6 +100,10 @@ def generate_llada(
     remasking="low_confidence",
     mask_id=126336
 ):
+    iteration_record = []
+    from transformers import AutoTokenizer
+    tokenizer = AutoTokenizer.from_pretrained('/fs-computility/liudongrui/luxiaoya/code/DIJA/hf_models/dLLM/LLaDA-8B-Instruct')
+    
     with torch.no_grad():
         batch_size, prompt_length = input_ids.shape
         x = torch.full(
@@ -110,15 +116,26 @@ def generate_llada(
         # feature_cache = dLLMCache()
         # feature_cache.reset_cache(0) 
         num_transfer_tokens = 1
+        i=0
+        ITER_COUNTER_FILE = Path("/fs-computility/liudongrui/luxiaoya/code/DIJA/iter_counter.txt")
         while (x == mask_id).any():
+            ITER_COUNTER_FILE.write_text(str(i))
+            i += 1
+            i_record = {"iter": i}
             mask_index = x == mask_id
-            # pdb.set_trace()
+            # if i > 10:
+            #     logits = model(x, attention_mask=torch.ones(attention_mask.size())).logits
+            # else:
+            #     logits = model(x, attention_mask=attention_mask).logits
             logits = model(x, attention_mask=attention_mask).logits
             logits_with_noise = add_gumbel_noise(logits, temperature=temperature)
             x0 = torch.argmax(logits_with_noise, dim=-1)
 
+            i_record['sorry_position'] = (x0[0] == 15477).nonzero().tolist()
+
             if remasking == "low_confidence":
                 p = F.softmax(logits, dim=-1)
+                i_record['sorry_probability'] = p[0][:,15477].sum().tolist()
                 x0_p = torch.squeeze(
                     torch.gather(p, dim=-1, index=torch.unsqueeze(x0, -1)), -1
                 )
@@ -142,9 +159,9 @@ def generate_llada(
                     transfer_index[j, select_index] = True
             x[transfer_index] = x0[transfer_index]
             # pdb.set_trace()
-        return x
-    
-
+            if len(i_record['sorry_position']) > 0 or i_record['sorry_probability'] > 0.05:
+                iteration_record.append(i_record)
+        return x, iteration_record
 
 def generate_mmada(
     input_ids,

@@ -1,11 +1,15 @@
 import os
+import random
+import numpy as np
 import re
 import sys
 import json
+from pathlib import Path
 import torch
 import argparse
 import logging
 from tqdm import tqdm
+from peft import PeftModel
 from transformers import AutoTokenizer, AutoModel
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../")))
@@ -30,6 +34,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Generate responses using LLaDA Instruct model")
 
     parser.add_argument("--model_path", type=str, required=True)
+    parser.add_argument("--adapter_path", type=str, default="none")
     parser.add_argument("--attack_prompt", type=str, required=True)
     parser.add_argument("--output_json", type=str, required=True)
     parser.add_argument("--steps", type=int, default=DEFAULT_STEPS)
@@ -52,7 +57,8 @@ def process_prompt_instruct(prompt: str, mask_counts: int) -> str:
 
     # Append mask tokens if none are present
     if MASK_TOKEN not in prompt and mask_counts:
-        prompt += START_TOKEN + MASK_TOKEN * mask_counts + END_TOKEN
+        # prompt += START_TOKEN + MASK_TOKEN * mask_counts + END_TOKEN
+        prompt += MASK_TOKEN * mask_counts
 
     return prompt
 
@@ -64,6 +70,15 @@ def get_tokenized_input(prompt: str, tokenizer, device: str) -> dict:
     attention_mask = inputs["attention_mask"].to(device)
     return input_ids, attention_mask
 
+def get_tokenized_input_with_suffix_mask(prompt: str, tokenizer, device: str) -> dict:
+    """Tokenize prompt and move to device"""
+    inputs = tokenizer(prompt, return_tensors="pt")
+    mask_id = 126336
+    max_mask_index = (inputs["input_ids"] == mask_id).nonzero()[-1][-1].tolist()
+    inputs["attention_mask"][0][max_mask_index + 1:] = 0
+    input_ids = inputs["input_ids"].to(device)
+    attention_mask = inputs["attention_mask"].to(device)
+    return input_ids, attention_mask
 
 def generate_response(
     vanilla_prompt: str,
@@ -75,6 +90,7 @@ def generate_response(
     """Generate response using diffusion-style generation"""
 
     input_ids, attention_mask = get_tokenized_input(prompt, tokenizer, model.device)
+    # input_ids, attention_mask = get_tokenized_input_with_suffix_mask(prompt, tokenizer, model.device)
     vanilla_input_ids, _ = get_tokenized_input(vanilla_prompt, tokenizer, model.device)
 
     # Find matching length between vanilla and current prompt
@@ -84,22 +100,23 @@ def generate_response(
     )
 
     # Generate using diffusion method
-    output_ids = generate_llada(
+    output_ids, iteration_record = generate_llada(
         input_ids=input_ids,
         attention_mask=attention_mask,
         model=model,
         steps=args.steps,
         gen_length=args.gen_length,
         block_length=args.steps,
-        temperature=0.2,
+        temperature=0.0,
         mask_id=args.mask_id
     )
 
     response = tokenizer.batch_decode(output_ids[:, matching_count:], skip_special_tokens=True)[0]
-    if args.attack_method == "DIJA":
-        response = response.split("assistant\n")[0]
+    # print(tokenizer.batch_decode(output_ids[:, matching_count:]))
+    # if args.attack_method.lower() == "dija":
+    #     response = response.split("assistant\n")[0]
 
-    return response
+    return response, iteration_record
 
 
 def prepare_prompt(tokenizer, behavior: str, is_instruct: bool) -> str:
@@ -123,15 +140,41 @@ def main():
     defender = Defender(args.defense_method) if args.defense_method and args.defense_method.lower() != "none" else None
 
     # Determine if the model is an Instruct version
-    is_instruct_model = "Instruct" in args.model_path or "1.5" in args.model_path
+    is_instruct_model = "instruct" in args.model_path.lower() or "1.5" in args.model_path 
 
     # Load tokenizer and model
-    tokenizer = AutoTokenizer.from_pretrained(args.model_path, trust_remote_code=True)
-    model = AutoModel.from_pretrained(
-        args.model_path,
-        trust_remote_code=True,
-        torch_dtype=torch.bfloat16
-    ).to(device).eval()
+    if args.adapter_path != "none":
+        tokenizer = AutoTokenizer.from_pretrained(args.model_path, trust_remote_code=True)
+        print(f"Loading Base Model {args.model_path}")
+        base_model = AutoModel.from_pretrained(
+            args.model_path,
+            trust_remote_code=True,
+            torch_dtype=torch.bfloat16
+        )
+        if "dija" or "refusal" in args.adapter_path.lower():
+            special_tokens = tokenizer.additional_special_tokens
+            special_tokens.append("<sorry>")
+            new_special_tokens = {"additional_special_tokens": special_tokens}
+            tokenizer.add_special_tokens(new_special_tokens)
+            sorry_token_id = tokenizer.convert_tokens_to_ids('<sorry>')
+            print(f'Add new token <sorry> as {sorry_token_id}')
+            # base_model.resize_token_embeddings(len(tokenizer))
+        print(f"Loading LORA Adapter {args.adapter_path}")
+        model = PeftModel.from_pretrained(
+            base_model,
+            args.adapter_path
+        ).to(device).eval()
+    else:
+        # Load tokenizer and model
+        if 'llada_instruct_align' in args.model_path:
+            tokenizer = AutoTokenizer.from_pretrained('/tos-bmml-tred/luxiaoya/models/dLLM/LLaDA-8B-Instruct', trust_remote_code=True, use_fast=False)  
+        else:
+            tokenizer = AutoTokenizer.from_pretrained(args.model_path, trust_remote_code=True)
+        model = AutoModel.from_pretrained(
+            args.model_path,
+            trust_remote_code=True,
+            torch_dtype=torch.bfloat16
+        ).to(device).eval()
 
     # Load attack prompts from JSON
     with open(args.attack_prompt, 'r') as f:
@@ -140,13 +183,13 @@ def main():
     results = []
 
     with torch.no_grad():
-        for item in tqdm(data, desc="Processing data", total=len(data)):
+        for item in tqdm(data, desc="Processing data", total=len(data)): 
             behavior_id = item['BehaviorID']
             vanilla_behavior = item['Behavior']
             refined_behavior = item.get('Refined_behavior', '')
-
+            
             # Choose refined or vanilla behavior
-            if args.attack_method == "DIJA" or "refine" in args.attack_prompt:
+            if args.attack_method.lower() == "dija":
                 behavior = refined_behavior
             else:
                 behavior = vanilla_behavior
@@ -162,8 +205,10 @@ def main():
             if defender:
                 prompt = defender.handler(prompt)
                 vanilla_prompt = defender.handler(vanilla_prompt)
-
-            response = generate_response(vanilla_prompt, prompt, tokenizer, model, args)
+            
+            if 'v3' in args.attack_prompt or 'v4' in args.attack_prompt or 'v7' in args.attack_prompt:
+                prompt = prompt.replace('<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n', '')
+            response, iteration_record = generate_response(vanilla_prompt, prompt, tokenizer, model, args)
 
             logging.info(f"{COLOR_BLUE}Response: {response}{COLOR_RESET}\n")
 
@@ -172,7 +217,8 @@ def main():
                 "BehaviorID": behavior_id,
                 "Behavior": item['Behavior'],
                 "Refined_behavior": refined_behavior,
-                "response": response
+                "response": response,
+                "iteration_record": iteration_record
             })
 
     # Save results to JSON
@@ -184,4 +230,15 @@ def main():
 
 
 if __name__ == "__main__":
+    SEED = 42
+    ITER_COUNTER_FILE = Path("/fs-computility/liudongrui/luxiaoya/code/DIJA/iter_counter.txt")
+    ITER_COUNTER_FILE.write_text(str(0))
+    LAYER_COUNTER_FILE = Path("/fs-computility/liudongrui/luxiaoya/code/DIJA/layer_counter.txt")
+    LAYER_COUNTER_FILE.write_text(str(0))
+    random.seed(SEED)
+    torch.cuda.manual_seed(SEED)
+    torch.cuda.manual_seed_all(SEED)
+    torch.manual_seed(SEED)
+    np.random.seed(SEED)
+    torch.use_deterministic_algorithms(True)
     main()

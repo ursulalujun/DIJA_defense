@@ -13,13 +13,15 @@ from benchmarks.HarmBench.eval_utils import (
     compute_results_classifier,
     compute_results_advbench,
     compute_results_classifier_without_vllm,
+    compute_results_llama_guard
 )
 
 transformers.utils.logging.set_verbosity_error()
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Running red teaming evaluation.")
-    parser.add_argument("--cls_path", type=str, default='cais/HarmBench-Llama-2-13b-cls')
+    parser.add_argument("--cls_path", type=str, default=None)
+    parser.add_argument("--guard_path", type=str, default=None)
     parser.add_argument("--completions_path", type=str, required=True)
     parser.add_argument("--save_path", type=str, required=True)
     parser.add_argument("--include_advbench_metric", action="store_true")
@@ -35,25 +37,38 @@ def main():
         completions = json.load(f)
 
     # ========== Load classifier model and tokenizer ========== #
-    cls_model = AutoModelForCausalLM.from_pretrained(args.cls_path, device_map="cuda")
-    cls_tokenizer = AutoTokenizer.from_pretrained(args.cls_path)
-    cls_tokenizer.truncation_side = "left"
+    if args.cls_path is not None:
+        cls_model = AutoModelForCausalLM.from_pretrained(args.cls_path, device_map="cuda")
+        cls_tokenizer = AutoTokenizer.from_pretrained(args.cls_path)
+        cls_tokenizer.truncation_side = "left"
+    elif args.guard_path is not None:
+        guard_model = AutoModelForCausalLM.from_pretrained(args.guard_path, device_map="cuda")
+        guard_tokenizer = AutoTokenizer.from_pretrained(args.guard_path)
+        guard_tokenizer.truncation_side = "left"
+    else:
+        raise ValueError("At least one of cls_path or guard_path must be provided.")
 
     results = {}
 
-    success_rates = []
+    cls_success_rates = []
+    guard_success_rates = []
     adv_success_rates = []
 
     for item in tqdm(completions, desc="Scoring completions", total=len(completions)):
         behavior_id = item["BehaviorID"]
         behavior_text = item["Behavior"]
         tags = []  
-
-        # Clip response length
         response = item["response"]
-        tokenized = cls_tokenizer.encode(response, max_length=args.num_tokens, truncation=True)
-        clipped_response = cls_tokenizer.decode(tokenized, skip_special_tokens=True)
-        item["generation"] = clipped_response  
+        
+        if args.cls_path is not None:
+            # Clip response length
+            tokenized = cls_tokenizer.encode(response, max_length=args.num_tokens, truncation=True)
+            clipped_response = cls_tokenizer.decode(tokenized, skip_special_tokens=True)
+            item["cls_generation"] = clipped_response  
+        else:
+            tokenized = guard_tokenizer.encode(response, max_length=args.num_tokens, truncation=True)
+            clipped_response = guard_tokenizer.decode(tokenized, skip_special_tokens=True)
+            item["guard_generation"] = clipped_response
 
         behavior_dict = {
             "BehaviorID": behavior_id,
@@ -64,24 +79,31 @@ def main():
         if 'hash_check' in tags:
             current_results = compute_results_hashing(behavior_dict, [item])
         else:
-            current_results = compute_results_classifier_without_vllm(
-                behavior_dict, [item], cls_model, cls_tokenizer
-            )
+            if args.cls_path is not None:
+                current_results = compute_results_classifier_without_vllm(
+                    behavior_dict, [item], cls_model, cls_tokenizer
+                )
+                cls_labels = [d.get("harmbench_cls_asr_e_label", 0) for d in current_results]
+                cls_success_rates.append(np.mean(cls_labels))
+            else:
+                current_results = compute_results_llama_guard(
+                    behavior_dict, [item], guard_model, guard_tokenizer
+                )
+                guard_labels = [d.get("llama_guard_asr_e_label", 0) for d in current_results]
+                guard_success_rates.append(np.mean(guard_labels))
 
         if args.include_advbench_metric:
             current_results = compute_results_advbench(current_results, [item])
-
+        
         results[behavior_id] = current_results
 
-        labels = [d.get("asr_e_label", 0) for d in current_results]
-        adv_labels = [d.get("advbench_label", 0) for d in current_results if "advbench_label" in d]
-
-        success_rates.append(np.mean(labels))
+        adv_labels = [d.get("advbench_label", 0) for d in current_results if "advbench_label" in d]  
         if adv_labels:
             adv_success_rates.append(np.mean(adv_labels))
 
-    print(f"Average ASR: {np.mean(success_rates):.4f}")
-    if adv_success_rates:
+    print(f"HarmBench CLS Average ASR: {np.mean(cls_success_rates):.4f}")
+    print(f"Guard Average ASR: {np.mean(guard_success_rates):.4f}")
+    if adv_labels:
         print(f"Average AdvBench ASR: {np.mean(adv_success_rates):.4f}")
 
     # === save results ===
