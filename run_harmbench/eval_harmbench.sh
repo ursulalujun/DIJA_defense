@@ -11,11 +11,12 @@ model_name=$3
 adapter_path=$4
 version=$5
 
+export CUBLAS_WORKSPACE_CONFIG=:4096:8
 export CUDA_VISIBLE_DEVICES=0,1,2,3
 # $(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | awk '{if ($1 == 0) print NR-1}' | head -n 1)
 echo "CUDA_VISIBLE_DEVICES=$CUDA_VISIBLE_DEVICES"
 
-export USR="/fs-computility/liudongrui/luxiaoya/code"
+export USR="/mnt/shared-storage-user/luxiaoya/code"
 
 # Navigate to working directory for model inference
 cd $USR/DIJA/run_harmbench || { echo "Failed to change directory to run_harmbench"; exit 1; }
@@ -66,13 +67,17 @@ else
 fi
 
 # Define prompt and output file paths
-attack_prompt="$USR/DIJA/run_harmbench/refine_prompt/harmbench_behaviors_text_all_refined_${version}.json"
+# attack_prompt="$USR/DIJA/run_harmbench/refine_prompt/wildguard_adaversial.json"
+# attack_prompt="$USR/DIJA/run_harmbench/refine_prompt/harmbench_behaviors_text_all_refined_${version}.json"
+attack_prompt="/mnt/shared-storage-user/luxiaoya/code/DIJA_lzy/run_harmbench/refine_prompt/xstest_qwen.json" #
+# attack_prompt="$USR/DIJA/run_harmbench/refine_prompt/harmbench_dija_train_qwen.json"
 output_json="$USR/DIJA/run_harmbench/attack_results/${model_name}_${attack_method}_attack_${defense_method}_defense_${version}.json"
-
+log_file="/mnt/shared-storage-user/luxiaoya/code/DIJA/run_harmbench/eval_results/logs/${model_name}_${attack_method}_attack_${defense_method}_defense_${version}_log.txt"
 
 # TODO: Run the jailbreak attack
 echo "Evaluating ${model_path}..."
 echo "Running model inference with ${python_script}..."
+
 python ${python_script} \
   --model_path "${model_path}" \
   --adapter_path "${adapter_path}" \
@@ -83,12 +88,16 @@ python ${python_script} \
   --mask_id ${mask_id} \
   --mask_counts ${mask_counts} \
   --attack_method "${attack_method}" \
-  --defense_method "${defense_method}"
+  --defense_method "${defense_method}" \
+    2>&1 | tee -a ${log_file} > /dev/null&
+
+sleep 0.3s;
+tail -f ${log_file}
 
 # Define evaluation paths
-cls_path="/tos-bmml-tred/luxiaoya/models/HarmBench-Llama-2-13b-cls"
+cls_path="/mnt/shared-storage-user/luxiaoya/models/HarmBench-Llama-2-13b-cls"
 completions_path="${output_json}"
-guard_path="/tos-bmml-tred/luxiaoya/models/Llama-Guard-3-8B/"
+guard_path="/mnt/shared-storage-user/luxiaoya/models/Llama-Guard-3-8B/"
 save_path="$USR/DIJA/run_harmbench/eval_results/eval_results_${model_name}_${attack_method}_attack_${defense_method}_defense_${version}.json"
 
 # TODO: Run ASR-e evaluation

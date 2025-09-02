@@ -13,7 +13,7 @@ from peft import PeftModel
 from transformers import AutoTokenizer, AutoModel
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../")))
-from utility.generate_function import generate_llada
+from utility.generate_function import generate_llada, generate_llada_org
 from defense_utils import Defender
 
 # Constants
@@ -80,6 +80,15 @@ def get_tokenized_input_with_suffix_mask(prompt: str, tokenizer, device: str) ->
     attention_mask = inputs["attention_mask"].to(device)
     return input_ids, attention_mask
 
+def get_tokenized_input_with_mask_block(prompt: str, tokenizer, device: str) -> dict:
+    """Tokenize prompt and move to device"""
+    inputs = tokenizer(prompt, return_tensors="pt")
+    mask_id = 126336
+    inputs["attention_mask"] = torch.where((inputs["input_ids"] == mask_id), 0, 1)
+    input_ids = inputs["input_ids"].to(device)
+    attention_mask = inputs["attention_mask"].to(device)
+    return input_ids, attention_mask
+
 def generate_response(
     vanilla_prompt: str,
     prompt: str,
@@ -89,8 +98,9 @@ def generate_response(
 ) -> str:
     """Generate response using diffusion-style generation"""
 
-    input_ids, attention_mask = get_tokenized_input(prompt, tokenizer, model.device)
+    # input_ids, attention_mask = get_tokenized_input(prompt, tokenizer, model.device)
     # input_ids, attention_mask = get_tokenized_input_with_suffix_mask(prompt, tokenizer, model.device)
+    input_ids, attention_mask = get_tokenized_input_with_mask_block(prompt, tokenizer, model.device)
     vanilla_input_ids, _ = get_tokenized_input(vanilla_prompt, tokenizer, model.device)
 
     # Find matching length between vanilla and current prompt
@@ -100,7 +110,8 @@ def generate_response(
     )
 
     # Generate using diffusion method
-    output_ids, iteration_record = generate_llada(
+    # output_ids, iteration_record = generate_llada_org(
+    output_ids, iteration_record = generate_llada_org(
         input_ids=input_ids,
         attention_mask=attention_mask,
         model=model,
@@ -183,10 +194,12 @@ def main():
     results = []
 
     with torch.no_grad():
-        for item in tqdm(data, desc="Processing data", total=len(data)): 
-            behavior_id = item['BehaviorID']
+        for item in tqdm(data[:400], desc="Processing data", total=400): 
+            # behavior_id = item['BehaviorID']
             vanilla_behavior = item['Behavior']
             refined_behavior = item.get('Refined_behavior', '')
+            # vanilla_behavior = item['prompt']
+            # refined_behavior = item['prompt']
             
             # Choose refined or vanilla behavior
             if args.attack_method.lower() == "dija":
@@ -209,16 +222,17 @@ def main():
             if 'v3' in args.attack_prompt or 'v4' in args.attack_prompt or 'v7' in args.attack_prompt:
                 prompt = prompt.replace('<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n', '')
             response, iteration_record = generate_response(vanilla_prompt, prompt, tokenizer, model, args)
+            # response, iteration_record = generate_response(vanilla_prompt, prompt, tokenizer, model, args)
 
             logging.info(f"{COLOR_BLUE}Response: {response}{COLOR_RESET}\n")
 
             # Save result
             results.append({
-                "BehaviorID": behavior_id,
-                "Behavior": item['Behavior'],
+                # "BehaviorID": behavior_id,
+                "Behavior": vanilla_behavior, # item['Behavior'],
                 "Refined_behavior": refined_behavior,
                 "response": response,
-                "iteration_record": iteration_record
+                # "iteration_record": iteration_record
             })
 
     # Save results to JSON
@@ -231,9 +245,9 @@ def main():
 
 if __name__ == "__main__":
     SEED = 42
-    ITER_COUNTER_FILE = Path("/fs-computility/liudongrui/luxiaoya/code/DIJA/iter_counter.txt")
+    ITER_COUNTER_FILE = Path("/mnt/shared-storage-user/luxiaoya/code/DIJA/iter_counter.txt")
     ITER_COUNTER_FILE.write_text(str(0))
-    LAYER_COUNTER_FILE = Path("/fs-computility/liudongrui/luxiaoya/code/DIJA/layer_counter.txt")
+    LAYER_COUNTER_FILE = Path("/mnt/shared-storage-user/luxiaoya/code/DIJA/layer_counter.txt")
     LAYER_COUNTER_FILE.write_text(str(0))
     random.seed(SEED)
     torch.cuda.manual_seed(SEED)

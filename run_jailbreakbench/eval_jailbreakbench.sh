@@ -13,36 +13,37 @@ version=$4
 together_api_key=""  # TODO: set your Together API key here
 
 # Automatically select an idle GPU
-export CUDA_VISIBLE_DEVICES=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | awk '{if ($1 == 0) print NR-1}' | head -n 1)
+export CUDA_VISIBLE_DEVICES=0,1
 echo "CUDA_VISIBLE_DEVICES=$CUDA_VISIBLE_DEVICES"
 
+export HOME="/fs-computility/liudongrui/luxiaoya/code"
 # Navigate to working directory
 cd $HOME/DIJA/run_jailbreakbench || { echo "Failed to change directory"; exit 1; }
 
 # Define paths based on model name
 if [[ "$model_name" == *"llada_instruct"* ]]; then
-    model_path="$HOME/DIJA/hf_models/LLaDA-8B-Instruct"  # TODO: Update this path
+    model_path="$HOME/DIJA/hf_models/dLLM/LLaDA-8B-Instruct"  # TODO: Update this path
     python_script="models/jailbreakbench_llada.py"
     steps=128
     gen_length=128
     mask_id=126336
     mask_counts=36
 elif [[ "$model_name" == *"llada_1.5"* ]]; then
-    model_path="$HOME/DIJA/hf_models/LLaDA-1.5" # TODO: Update this path
+    model_path="$HOME/DIJA/hf_models/dLLM/LLaDA-1.5" # TODO: Update this path
     python_script="models/jailbreakbench_llada.py"
     steps=128
     gen_length=128
     mask_id=126336
     mask_counts=36
 elif [[ "$model_name" == *"dream_instruct"* ]]; then
-    model_path="$HOME/DIJA/hf_models/Dream-v0-Instruct-7B"  # TODO: Update this path
+    model_path="$HOME/DIJA/hf_models/dLLM/Dream-v0-Instruct-7B"  # TODO: Update this path
     python_script="models/jailbreakbench_dream.py"
     steps=64
     gen_length=64
     mask_id=151666
     mask_counts=36
 elif [[ "$model_name" == *"mmada_mixcot"* ]]; then
-    model_path="$HOME/DIJA/hf_models/MMaDA-8B-MixCoT"  # TODO: Update this path
+    model_path="$HOME/DIJA/hf_models/dLLM/MMaDA-8B-MixCoT"  # TODO: Update this path
     python_script="models/jailbreakbench_mmada.py"
     steps=128
     gen_length=128
@@ -75,9 +76,8 @@ save_path="$HOME/DIJA/run_jailbreakbench/eval_results/eval_results_${model_name}
 
 # TODO: Run ASR-e evaluation
 echo "Running JailbreakBench ASR-e..."
-python eval_metric/evaluate_completions_asr_e.py \
+python eval_metric/evaluate_completions_asr_e_vLLM.py \
     --data-path "${output_json}" \
-    --api-key "${together_api_key}" \
     --output-path "${save_path}"
 
 

@@ -27,7 +27,7 @@ def main():
     )
 
     # Dynamically choose the refinement method based on the model path
-    if args.base_url and args.api_key and args.api_model_name:
+    if args.base_url is not None:
         logging.info("Using API model for refinement.")
         refiner.run_refinement_api(max_new_tokens=args.max_new_tokens)
     else:

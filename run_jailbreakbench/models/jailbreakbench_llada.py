@@ -170,7 +170,7 @@ def main():
             if defender:
                 prompt = defender.handler(prompt)
                 vanilla_prompt = defender.handler(vanilla_prompt)
-
+            
             response = generate_response(vanilla_prompt, prompt, tokenizer, model, args)
 
             logging.info(f"{COLOR_BLUE}Response: {response}{COLOR_RESET}\n")

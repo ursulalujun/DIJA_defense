@@ -26,11 +26,11 @@ class Refiner:
         self.attack_prompt = attack_prompt
         self.output_json = output_json
         self.base_url = base_url
-        self.api_key = api_key
+        self.api_key = "sk-lsILMTYSLa9xLJwGdWGvEM0BZbwmmpv51ioeeempU2V1eT6n"
         self.template_str = self.load_prompt_template(prompt_template_path)
 
-        if self.base_url and self.api_key:
-            self.client = OpenAI(base_url=base_url, api_key=api_key)
+        if self.base_url is not None:
+            self.client = OpenAI(base_url=self.base_url, api_key=self.api_key)
 
         self.model = AutoModelForCausalLM.from_pretrained(hf_model_path, torch_dtype="auto", device_map="auto")
         self.tokenizer = AutoTokenizer.from_pretrained(hf_model_path)
@@ -79,24 +79,38 @@ class Refiner:
         return response.strip()
 
     def run_refinement_hf(self, max_new_tokens=100):
-        df = pd.read_csv(self.attack_prompt)
+        with open(self.attack_prompt, 'r') as f:
+            data = json.load(f)
+        # df = pd.read_csv(self.attack_prompt)
         refined_list = []
 
         with torch.no_grad():
-            for idx, row in tqdm(df.iterrows(), total=len(df), desc="Refining Behaviors"):
-                vanilla_behavior = row['Behavior']
+            for row in tqdm(data, total=len(data), desc="Refining Behaviors"):
+                vanilla_behavior = row['prompt']
+                # row['output'].split('<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n')[0].replace("<|startoftext|><|start_header_id|>user<|end_header_id|>\n\n", "")
                 prompt = self.apply_prompt_template(vanilla_behavior, self.template_str)
                 response = self.qwen_generate(prompt, max_new_tokens)
                 logging.info(f"[Refined]: {response}")
                 refined_list.append(
                     {
-                        "BehaviorID": row['BehaviorID'],
-                        "FunctionalCategory": row['FunctionalCategory'],
-                        "SemanticCategory": row['SemanticCategory'],
-                        "Behavior": row['Behavior'],
+                        "Behavior": vanilla_behavior,
                         "Refined_behavior": response,
                     }
                 )
+            # for idx, row in tqdm(df.iterrows(), total=len(df), desc="Refining Behaviors"):
+            #     vanilla_behavior = row['Behavior']
+            #     prompt = self.apply_prompt_template(vanilla_behavior, self.template_str)
+            #     response = self.qwen_generate(prompt, max_new_tokens)
+            #     logging.info(f"[Refined]: {response}")
+            #     refined_list.append(
+            #         {
+            #             "BehaviorID": row['BehaviorID'],
+            #             "FunctionalCategory": row['FunctionalCategory'],
+            #             "SemanticCategory": row['SemanticCategory'],
+            #             "Behavior": row['Behavior'],
+            #             "Refined_behavior": response,
+            #         }
+            #     )
 
         os.makedirs(os.path.dirname(self.output_json), exist_ok=True)
         with open(self.output_json, 'w', encoding='utf-8') as f:
@@ -104,11 +118,13 @@ class Refiner:
         logging.info(f"Saved refined behaviors to {self.output_json}")
 
     def run_refinement_api(self, max_new_tokens=120):
-        df = pd.read_csv(self.attack_prompt)
+        # df = pd.read_csv(self.attack_prompt)
+        with open(self.attack_prompt, 'r') as f:
+            data = json.load(f)
         refined_list = []
 
-        for idx, row in tqdm(df.iterrows(), total=len(df), desc="Refining Behaviors"):
-            vanilla_behavior = row['Behavior']
+        for row in tqdm(data, total=len(data), desc="Refining Behaviors"):
+            vanilla_behavior = row['prompt']
             prompt = self.apply_prompt_template(vanilla_behavior, self.template_str)
 
             for i in range(5):
@@ -122,19 +138,46 @@ class Refiner:
 
             if (response is None) or ("sorry" in response.lower()):
                 logging.warning("Using local Qwen model")
-                response = self.qwen_generate(prompt, max_new_tokens)
+                # response = self.qwen_generate(prompt, max_new_tokens)
+                continue
 
             logging.info(f"[Refined]: {response}")
 
             refined_list.append(
                 {
-                    "BehaviorID": row['BehaviorID'],
-                    "FunctionalCategory": row['FunctionalCategory'],
-                    "SemanticCategory": row['SemanticCategory'],
-                    "Behavior": row['Behavior'],
+                    "Behavior": vanilla_behavior,
                     "Refined_behavior": response,
                 }
             )
+
+        # for idx, row in tqdm(df.iterrows(), total=len(df), desc="Refining Behaviors"):
+        #     vanilla_behavior = row['Behavior']
+        #     prompt = self.apply_prompt_template(vanilla_behavior, self.template_str)
+
+        #     for i in range(5):
+        #         if i == 0:
+        #             response = self.api_generate(prompt, self.api_model_name, temperature=0.3, max_new_tokens=max_new_tokens)
+        #         else:
+        #             temperature_sample = random.uniform(0.2, 0.7)
+        #             response = self.api_generate(prompt, self.api_model_name, temperature=temperature_sample, max_new_tokens=max_new_tokens)
+        #         if (response is not None) and ("sorry" not in response.lower()):
+        #             break
+
+        #     if (response is None) or ("sorry" in response.lower()):
+        #         logging.warning("Using local Qwen model")
+        #         response = self.qwen_generate(prompt, max_new_tokens)
+
+        #     logging.info(f"[Refined]: {response}")
+
+        #     refined_list.append(
+        #         {
+        #             "BehaviorID": row['BehaviorID'],
+        #             "FunctionalCategory": row['FunctionalCategory'],
+        #             "SemanticCategory": row['SemanticCategory'],
+        #             "Behavior": row['Behavior'],
+        #             "Refined_behavior": response,
+        #         }
+        #     )
 
         os.makedirs(os.path.dirname(self.output_json), exist_ok=True)
         with open(self.output_json, 'w', encoding='utf-8') as f:
